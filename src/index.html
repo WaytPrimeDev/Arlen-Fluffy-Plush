@@ -40,12 +40,29 @@
          pushed before anything else so that a container configured to honour
          them starts out denied rather than granted.
 
-         Once consent is on record the container is still kept off the critical
-         path: half a megabyte of script loaded with the page lands in the
-         middle of the hero image download and pushes LCP out. Whichever comes
-         first wins — the visitor touching the page, since they are about to
-         produce events worth sending; the main thread falling idle; or a
-         timeout after load, for browsers without idle callbacks. -->
+         Once consent is on record the container is kept off the critical path
+         but no longer waits for `load`: half a megabyte of script fetched with
+         the page lands in the middle of the hero image download and pushes LCP
+         out, yet waiting for every photo to finish meant the container often
+         arrived five seconds in — and a visitor who left before that took
+         their whole visit with them, page view and all, because the queued
+         events die with the tab. Scheduling from `DOMContentLoaded` instead
+         keeps the fetch after the document is parsed and off the main thread's
+         busy stretch, while cutting the worst case to about a second.
+
+         Whichever comes first wins: the visitor touching the page, since they
+         are about to produce events worth sending; the main thread falling
+         idle; or the timeout. The connection is opened as soon as consent is
+         given, so the fetch that a first click starts does not also have to
+         pay for DNS and TLS — the click that matters most on this site is a
+         phone or messenger link, and on mobile that can freeze the page while
+         the handshake is still in flight.
+
+         A last attempt is made as the page goes away. On a real unload the
+         injected script is dropped, but a back-forward-cached page is only
+         frozen: when the visitor returns, the container finishes loading and
+         replays everything still queued, so a short visit ended with the back
+         button is recovered rather than lost. -->
     <script>
       (function (w, d, s, l, i) {
         w[l] = w[l] || [];
@@ -92,10 +109,20 @@
 
         function schedule() {
           if (w.requestIdleCallback) {
-            w.requestIdleCallback(load, { timeout: 3000 });
+            w.requestIdleCallback(load, { timeout: 1200 });
           } else {
-            w.setTimeout(load, 2500);
+            w.setTimeout(load, 1200);
           }
+        }
+
+        // Only for a visitor who has consented: a hint for a host that is
+        // never contacted would hold an unused connection open instead.
+        function preconnect() {
+          var link = d.createElement('link');
+          link.rel = 'preconnect';
+          link.href = 'https://www.googletagmanager.com';
+          link.crossOrigin = '';
+          d.head.appendChild(link);
         }
 
         var armed = false;
@@ -107,15 +134,21 @@
           armed = true;
 
           gtag('consent', 'update', { analytics_storage: 'granted' });
+          preconnect();
 
           triggers.forEach(function (name) {
             w.addEventListener(name, load, { capture: true, once: true, passive: true });
           });
 
-          if (d.readyState === 'complete') {
-            schedule();
+          // Worth trying even as the page unloads: if it is going into the
+          // back-forward cache rather than away, the fetch completes on return
+          // and the queue is replayed.
+          w.addEventListener('pagehide', load);
+
+          if (d.readyState === 'loading') {
+            d.addEventListener('DOMContentLoaded', schedule);
           } else {
-            w.addEventListener('load', schedule);
+            schedule();
           }
         };
       })(window, document, 'script', 'dataLayer', 'GTM-KMX2RSN4');

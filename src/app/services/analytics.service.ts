@@ -41,12 +41,26 @@ export class AnalyticsService {
   /** The full URL of the open page, captured when it opens. */
   private currentLocation = '';
   private currentTitle = '';
-  private openedAt = 0;
+  /**
+   * When the open page last became visible, or 0 while it is hidden. Paired
+   * with `activeMs` it measures the time the page was actually on screen,
+   * which is not the wall clock: a phone that locks for ten minutes used to
+   * leave that gap inside `time_on_page`.
+   */
+  private visibleSince = 0;
+  /** Visible time already banked for the open page, across hide/show cycles. */
+  private activeMs = 0;
   private maxScroll = 0;
   private readonly reportedMilestones = new Set<number>();
   /** The last thing the visitor did, carried into `page_leave`. */
   private lastInteraction = 'none';
-  /** Guards against `pagehide` and `visibilitychange` both closing a page. */
+  /**
+   * Guards against `pagehide` and `visibilitychange` both closing a page.
+   * Cleared again if the visitor comes back to a page already reported as
+   * left, so the rest of the visit is not thrown away — which does mean one
+   * page can emit `page_leave` more than once. Each carries the visible time
+   * banked so far, so the largest `time_on_page` for a page is the true one.
+   */
   private leaveReported = false;
   private scrollFrame = 0;
 
@@ -88,10 +102,16 @@ export class AnalyticsService {
     // these that fires reliably on mobile, `pagehide` covers desktop reloads.
     this.document.addEventListener('visibilitychange', () => {
       if (this.document.visibilityState === 'hidden') {
+        this.pauseTimer();
         this.reportLeave('page_hidden');
+      } else {
+        this.resumeTimer();
       }
     });
-    window.addEventListener('pagehide', () => this.reportLeave('page_hidden'));
+    window.addEventListener('pagehide', () => {
+      this.pauseTimer();
+      this.reportLeave('page_hidden');
+    });
 
     // Clicks are delegated from the document so no template has to know about
     // analytics. Only links that take the visitor away are interesting here.
@@ -182,7 +202,8 @@ export class AnalyticsService {
 
     this.currentPath = pathname;
     this.currentLocation = this.document.defaultView?.location.href ?? pathname;
-    this.openedAt = Date.now();
+    this.activeMs = 0;
+    this.visibleSince = this.document.visibilityState === 'hidden' ? 0 : Date.now();
     this.maxScroll = 0;
     this.reportedMilestones.clear();
     this.lastInteraction = 'none';
@@ -211,10 +232,32 @@ export class AnalyticsService {
     this.track('page_leave', {
       exit_reason: reason,
       page_title: this.currentTitle,
-      time_on_page: Math.round((Date.now() - this.openedAt) / 1000),
+      time_on_page: Math.round(this.elapsedMs() / 1000),
       scroll_depth: this.maxScroll,
       last_interaction: this.lastInteraction,
     });
+  }
+
+  /** Banks the time since the page was last shown. Safe to call twice. */
+  private pauseTimer(): void {
+    if (this.visibleSince) {
+      this.activeMs += Date.now() - this.visibleSince;
+      this.visibleSince = 0;
+    }
+  }
+
+  /** Restarts the clock on a page the visitor has come back to. */
+  private resumeTimer(): void {
+    if (!this.currentPath || this.visibleSince) {
+      return;
+    }
+
+    this.visibleSince = Date.now();
+    this.leaveReported = false;
+  }
+
+  private elapsedMs(): number {
+    return this.activeMs + (this.visibleSince ? Date.now() - this.visibleSince : 0);
   }
 
   private readonly onScroll = (): void => {
