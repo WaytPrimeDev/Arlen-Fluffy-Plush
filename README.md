@@ -58,19 +58,30 @@ Angular CLI does not come with an end-to-end testing framework by default. You c
 
 Every request is served by the SSR function: `vercel.json` rewrites all paths to
 `api/ssr.mjs`, which hands them to the Express app built from `src/server.ts`.
-Static files in `dist/Arlen-Fluffy-Plush/browser` are matched first, before the
-rewrite, which is the one thing to keep in mind when changing that file.
+Static files in `dist/Arlen-Fluffy-Plush/browser` are matched _before_ the
+rewrite, and that ordering is the thing to keep in mind here — a rewrite cannot
+reclaim a path the static layer has already answered.
 
-`"framework": null` is load-bearing and must stay. With the Angular preset
-active, Vercel adds a single-page-app fallback route of its own that answers `/`
-with the static `index.csr.html` shell — an empty `<app-root></app-root>` under
-a 200. Every other path reached the function and behaved correctly, so the
-breakage was invisible except on the one URL that matters most: `/` is what the
-sitemap advertises as `x-default`, so crawlers were pointed at a blank page
-while the rendered homepage sat at `/uk` and `/en`. The key is set to `null`
-rather than removed, because an absent key falls back to the Framework Preset
-chosen in the Vercel project settings, which is where the preset came from in
-the first place.
+`npm run build` therefore deletes `index.csr.html` from the browser output, in
+the `postbuild` script. Left in place, Vercel's static layer treats it as the
+root index document and answers `/` with it: an empty `<app-root></app-root>`
+under a 200, while every other path reached the function and behaved correctly.
+That made the breakage invisible on all but the one URL that matters most —
+the generated sitemap lists `/` at priority 1.0 and names it `x-default` in
+every hreflang set, so crawlers were pointed at a blank page while the rendered
+homepage sat at `/uk` and `/en`. Setting `"framework": null` was tried first and
+did _not_ fix it; the mapping does not come from the Angular framework preset.
+The key is kept anyway, so that no preset route can start competing for the
+root, and so the behaviour does not depend on the Framework Preset configured
+in the Vercel dashboard.
+
+Deleting the file costs nothing. Angular embeds its own copy of the client-side
+shell in the server bundle (`server/assets-chunks/index_csr_html.mjs`, reached
+through `angular-app-manifest.mjs`), which is what the engine serves if it ever
+has to fall back to client rendering, and `express.static` is mounted with
+`index: false` so it never served the file at `/` either. It is removed in
+`postbuild` rather than in `vercel.json`'s build command so that a local build
+produces the same output as a deployed one; a bare `ng build` skips the hook.
 
 The root is a redirect, not a page: there is no prefix-less homepage. The
 middleware in `src/server.ts` answers `/` with a 302 to `/uk` or `/en`, choosing
@@ -83,8 +94,8 @@ curl -sI https://www.koshenya.com/ | grep -i 'HTTP/\|location'
 # expected: 302 + Location: /uk or /en  — NOT 200
 ```
 
-A 200 with a 21 KB body means the preset is back and the rewrite is being
-bypassed again.
+A 200 with a ~23 KB body means the shell is back in the static output and the
+rewrite is being bypassed again.
 
 ## Additional Resources
 

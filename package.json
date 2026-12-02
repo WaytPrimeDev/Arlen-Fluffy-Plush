@@ -5,6 +5,7 @@
     "ng": "ng",
     "start": "ng serve",
     "build": "ng build",
+    "postbuild": "node -e \"require('fs').rmSync('dist/Arlen-Fluffy-Plush/browser/index.csr.html',{force:true})\"",
     "watch": "ng build --watch --configuration development",
     "test": "ng test",
     "serve:ssr:Arlen-Fluffy-Plush": "node dist/Arlen-Fluffy-Plush/server/server.mjs",
